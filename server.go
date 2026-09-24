@@ -293,6 +293,15 @@ handler:
 
 		case ApplicationBindRequest:
 			server.Stats.countBinds(1)
+			// RFC 4511 4.2.1: the association is set to anonymous when a bind
+			// request is received, and is left anonymous unless the bind
+			// succeeds. Assigning boundDN only on success is not the same
+			// thing -- it keeps the PREVIOUS bind's authorisation across a
+			// refused one, which is exactly what a connection pool does: the
+			// pool binds somebody who succeeds, re-binds somebody whose
+			// password is wrong, and every operation after that is answered
+			// with the first person's rights.
+			boundDN = ""
 			ldapResultCode := HandleBindRequest(req, server.BindFns, conn)
 			if ldapResultCode == LDAPResultSuccess {
 				boundDN, ok = req.Children[1].Value.(string)
