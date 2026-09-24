@@ -173,11 +173,23 @@ func (l *Conn) StartTLS(config *tls.Config) error {
 		ber.PrintPacket(packet)
 	}
 
-	if packet.Children[1].Children[0].Value.(uint64) == 0 {
-		conn := tls.Client(l.conn, config)
-		l.isTLS = true
-		l.conn = conn
+	// ⛔ Two things, and the second is the one that matters.
+	//
+	// ber decodes an ENUMERATED into an int64, so the uint64 assertion this
+	// used to make panicked on every response a server ever sent: the client
+	// half of StartTLS could not have worked against anything.
+	//
+	// And the refusal was silent. A result code other than success fell
+	// through to `return nil`, so a caller that asked for TLS, was told no,
+	// and carried on in the clear was given no way to know -- which is the
+	// whole of what StartTLS is for. A downgrade that reports success is
+	// worse than a panic, because nothing stops.
+	code, description := getLDAPResultCode(packet)
+	if code != LDAPResultSuccess {
+		return NewError(code, errors.New(description))
 	}
+	l.conn = tls.Client(l.conn, config)
+	l.isTLS = true
 
 	return nil
 }
