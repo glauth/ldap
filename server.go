@@ -293,15 +293,29 @@ handler:
 
 		case ApplicationBindRequest:
 			server.Stats.countBinds(1)
-			ldapResultCode := HandleBindRequest(req, server.BindFns, conn)
-			if ldapResultCode == LDAPResultSuccess {
-				boundDN, ok = req.Children[1].Value.(string)
-				if !ok {
+			// RFC 4511 4.2.1: the association is set to anonymous when a bind
+			// request is received, and is left anonymous unless the bind
+			// succeeds. Assigning boundDN only on success is not the same
+			// thing -- it keeps the PREVIOUS bind's authorisation across a
+			// refused one, which is exactly what a connection pool does: the
+			// pool binds somebody who succeeds, re-binds somebody whose
+			// password is wrong, and every operation after that is answered
+			// with the first person's rights.
+			boundDN = ""
+			bindResult := HandleBind(req, server.BindFns, conn)
+			if bindResult.Code == LDAPResultSuccess {
+				// A SASL mechanism establishes the identity itself and says
+				// so here; the name field of a SASL bind request is ignored
+				// (RFC 4513 5.2.1) and is usually empty. A simple bind leaves
+				// BoundDN empty and the name field is the answer, as before.
+				if bindResult.BoundDN != "" {
+					boundDN = bindResult.BoundDN
+				} else if boundDN, ok = req.Children[1].Value.(string); !ok {
 					log.Printf("Malformed Bind DN")
 					break handler
 				}
 			}
-			responsePacket := encodeBindResponse(messageID, ldapResultCode)
+			responsePacket := encodeBindResponse(messageID, bindResult.Code, bindResult.ServerCreds)
 			if err = sendPacket(conn, responsePacket); err != nil {
 				log.Printf("sendPacket error %s", err.Error())
 				break handler
@@ -422,7 +436,7 @@ func sendPacket(conn net.Conn, packet *ber.Packet) error {
 func encodeProtocolErrorResponse(messageID uint64, requestType ber.Tag) *ber.Packet {
 	switch requestType {
 	case ApplicationBindRequest:
-		return encodeBindResponse(messageID, LDAPResultProtocolError)
+		return encodeBindResponse(messageID, LDAPResultProtocolError, nil)
 	case ApplicationSearchRequest:
 		return encodeSearchDone(messageID, LDAPResultProtocolError)
 	case ApplicationModifyRequest:
