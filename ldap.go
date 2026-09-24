@@ -331,7 +331,14 @@ func NewError(resultCode LDAPResultCode, err error) error {
 func getLDAPResultCode(packet *ber.Packet) (code LDAPResultCode, description string) {
 	if len(packet.Children) >= 2 {
 		response := packet.Children[1]
-		if response.ClassType == ber.ClassApplication && response.TagType == ber.TypeConstructed && len(response.Children) == 3 {
+		// RFC 4511 4.1.9: an LDAPResult is resultCode, matchedDN and
+		// diagnosticMessage, and MAY be followed by more -- referral [3] on
+		// any result, serverSaslCreds [7] on a BindResponse. Requiring
+		// exactly three made a conformant server's response read as a
+		// malformed packet: the caller was told "Invalid packet format"
+		// about a response whose first three fields were perfectly readable,
+		// and never saw the result code the server actually sent.
+		if response.ClassType == ber.ClassApplication && response.TagType == ber.TypeConstructed && len(response.Children) >= 3 {
 			return LDAPResultCode(response.Children[0].Value.(int64)), response.Children[2].Value.(string)
 		}
 	}
