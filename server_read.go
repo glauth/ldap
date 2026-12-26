@@ -56,8 +56,61 @@ func readRequest(r io.Reader, limit int64, setting string) (*ber.Packet, error) 
 		return nil, err
 	}
 
+	if err := checkNesting(message.Bytes()); err != nil {
+		return nil, err
+	}
 	defer waitToDecode(message.Len())()
 	return ber.ReadPacket(&message)
+}
+
+// checkNesting limits the total size of all the elements that contain others.
+// Ordinary filters stay far below the limit, even with hundreds of levels.
+func checkNesting(data []byte) error {
+	budget := 8*len(data) + 32<<20
+	return spendNesting(data, &budget)
+}
+
+func spendNesting(data []byte, budget *int) error {
+	for len(data) > 0 {
+		constructed := data[0]&byte(ber.TypeConstructed) != 0
+		pos := 1
+		if data[0]&0x1f == 0x1f { // the tag number continues in the next bytes
+			for pos < len(data) && data[pos]&0x80 != 0 {
+				pos++
+			}
+			pos++
+		}
+		if pos >= len(data) {
+			return errors.New("truncated element")
+		}
+		length := uint64(data[pos])
+		pos++
+		if length >= 0x80 {
+			n := int(length & 0x7f)
+			if n == 0 || n > 8 || n > len(data)-pos {
+				return errors.New("invalid element length")
+			}
+			length = 0
+			for _, b := range data[pos : pos+n] {
+				length = length<<8 | uint64(b)
+			}
+			pos += n
+		}
+		if length > uint64(len(data)-pos) {
+			return errors.New("element is longer than its container")
+		}
+		end := pos + int(length)
+		if constructed {
+			if *budget -= int(length); *budget < 0 {
+				return errors.New("request is too large for its nesting")
+			}
+			if err := spendNesting(data[pos:end], budget); err != nil {
+				return err
+			}
+		}
+		data = data[end:]
+	}
+	return nil
 }
 
 // waitToDecode waits until size bytes may be decoded. The caller calls the

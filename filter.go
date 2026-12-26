@@ -124,67 +124,67 @@ func DecompileFilter(packet *ber.Packet) (ret string, err error) {
 			err = NewError(ErrorFilterDecompile, errors.New("ldap: error decompiling filter"))
 		}
 	}()
-	ret = "("
-	err = nil
-	childStr := ""
+	var out strings.Builder
+	if err = decompileFilter(packet, &out); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+func decompileFilter(packet *ber.Packet, out *strings.Builder) error {
+	out.WriteString("(")
 
 	switch packet.Tag {
 	case FilterAnd:
-		ret += "&"
+		out.WriteString("&")
 		for _, child := range packet.Children {
-			childStr, err = DecompileFilter(child)
-			if err != nil {
-				return
+			if err := decompileFilter(child, out); err != nil {
+				return err
 			}
-			ret += childStr
 		}
 	case FilterOr:
-		ret += "|"
+		out.WriteString("|")
 		for _, child := range packet.Children {
-			childStr, err = DecompileFilter(child)
-			if err != nil {
-				return
+			if err := decompileFilter(child, out); err != nil {
+				return err
 			}
-			ret += childStr
 		}
 	case FilterNot:
-		ret += "!"
-		childStr, err = DecompileFilter(packet.Children[0])
-		if err != nil {
-			return
+		out.WriteString("!")
+		if err := decompileFilter(packet.Children[0], out); err != nil {
+			return err
 		}
-		ret += childStr
 
 	case FilterSubstrings:
-		ret += ber.DecodeString(packet.Children[0].Data.Bytes())
-		ret += "="
+		out.WriteString(ber.DecodeString(packet.Children[0].Data.Bytes()))
+		out.WriteString("=")
 		switch packet.Children[1].Children[0].Tag {
 		case FilterSubstringsInitial:
-			ret += ber.DecodeString(packet.Children[1].Children[0].Data.Bytes()) + "*"
+			out.WriteString(ber.DecodeString(packet.Children[1].Children[0].Data.Bytes()) + "*")
 		case FilterSubstringsAny:
-			ret += "*" + ber.DecodeString(packet.Children[1].Children[0].Data.Bytes()) + "*"
+			out.WriteString("*" + ber.DecodeString(packet.Children[1].Children[0].Data.Bytes()) + "*")
 		case FilterSubstringsFinal:
-			ret += "*" + ber.DecodeString(packet.Children[1].Children[0].Data.Bytes())
+			out.WriteString("*" + ber.DecodeString(packet.Children[1].Children[0].Data.Bytes()))
 		}
 	case FilterEqualityMatch:
-		ret += ber.DecodeString(packet.Children[0].Data.Bytes())
-		ret += "="
-		ret += ber.DecodeString(packet.Children[1].Data.Bytes())
+		out.WriteString(ber.DecodeString(packet.Children[0].Data.Bytes()))
+		out.WriteString("=")
+		out.WriteString(ber.DecodeString(packet.Children[1].Data.Bytes()))
 	case FilterGreaterOrEqual:
-		ret += ber.DecodeString(packet.Children[0].Data.Bytes())
-		ret += ">="
-		ret += ber.DecodeString(packet.Children[1].Data.Bytes())
+		out.WriteString(ber.DecodeString(packet.Children[0].Data.Bytes()))
+		out.WriteString(">=")
+		out.WriteString(ber.DecodeString(packet.Children[1].Data.Bytes()))
 	case FilterLessOrEqual:
-		ret += ber.DecodeString(packet.Children[0].Data.Bytes())
-		ret += "<="
-		ret += ber.DecodeString(packet.Children[1].Data.Bytes())
+		out.WriteString(ber.DecodeString(packet.Children[0].Data.Bytes()))
+		out.WriteString("<=")
+		out.WriteString(ber.DecodeString(packet.Children[1].Data.Bytes()))
 	case FilterPresent:
-		ret += ber.DecodeString(packet.Data.Bytes())
-		ret += "=*"
+		out.WriteString(ber.DecodeString(packet.Data.Bytes()))
+		out.WriteString("=*")
 	case FilterApproxMatch:
-		ret += ber.DecodeString(packet.Children[0].Data.Bytes())
-		ret += "~="
-		ret += ber.DecodeString(packet.Children[1].Data.Bytes())
+		out.WriteString(ber.DecodeString(packet.Children[0].Data.Bytes()))
+		out.WriteString("~=")
+		out.WriteString(ber.DecodeString(packet.Children[1].Data.Bytes()))
 	case FilterExtensibleMatch:
 		var matchingRule string
 		var attrType string
@@ -222,13 +222,13 @@ func DecompileFilter(packet *ber.Packet) (ret string, err error) {
 				left += ":" + matchingRule
 			}
 		}
-		ret += left
-		ret += ":="
-		ret += matchValue
+		out.WriteString(left)
+		out.WriteString(":=")
+		out.WriteString(matchValue)
 	}
 
-	ret += ")"
-	return
+	out.WriteString(")")
+	return nil
 }
 
 func compileFilterSet(filter string, pos int, parent *ber.Packet) (int, error) {
@@ -278,15 +278,14 @@ func compileFilter(filter string, pos int) (*ber.Packet, int, error) {
 		packet.AppendChild(child)
 		return packet, newPos, err
 	default:
-		attribute := ""
-		condition := ""
+		var attributeText, conditionText strings.Builder
 
 		for w := 0; newPos < len(filter) && filter[newPos] != ')'; newPos += w {
-			rune, width := utf8.DecodeRuneInString(filter[newPos:])
+			char, width := utf8.DecodeRuneInString(filter[newPos:])
 			w = width
 			switch {
 			case packet != nil:
-				condition += fmt.Sprintf("%c", rune)
+				conditionText.WriteRune(char)
 			case filter[newPos] == '=':
 				packet = ber.Encode(ber.ClassContext, ber.TypeConstructed, FilterEqualityMatch, nil, FilterMap[FilterEqualityMatch])
 			case filter[newPos] == '>' && filter[newPos+1] == '=':
@@ -303,9 +302,10 @@ func compileFilter(filter string, pos int) (*ber.Packet, int, error) {
 				packet = ber.Encode(ber.ClassContext, ber.TypeConstructed, FilterExtensibleMatch, nil, FilterMap[FilterExtensibleMatch])
 				newPos++
 			case packet == nil:
-				attribute += fmt.Sprintf("%c", filter[newPos])
+				attributeText.WriteRune(rune(filter[newPos]))
 			}
 		}
+		attribute, condition := attributeText.String(), conditionText.String()
 		if newPos == len(filter) {
 			err = NewError(ErrorFilterCompile, errors.New("ldap: unexpected end of filter"))
 			return packet, newPos, err
