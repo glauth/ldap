@@ -63,6 +63,12 @@ type Server struct {
 
 	// If set, server will accept StartTLS.
 	TLSConfig *tls.Config
+
+	// Largest request, in bytes, accepted from a client before and after it has
+	// authenticated. The connection is closed when a request is larger. Zero or
+	// less means no limit.
+	MaxRequestSize              int64
+	MaxRequestSizeAuthenticated int64
 }
 
 type Stats struct {
@@ -234,11 +240,15 @@ func (server *Server) handleConnection(conn net.Conn) {
 handler:
 	for {
 		// read incoming LDAP packet
-		packet, err := ber.ReadPacket(conn)
+		limit, setting := server.MaxRequestSize, "MaxRequestSize"
+		if boundDN != "" {
+			limit, setting = server.MaxRequestSizeAuthenticated, "MaxRequestSizeAuthenticated"
+		}
+		packet, err := readRequest(conn, limit, setting)
 		if err == io.EOF || err == io.ErrUnexpectedEOF { // Client closed connection
 			break
 		} else if err != nil {
-			log.Printf("handleConnection ber.ReadPacket ERROR: %s", err.Error())
+			log.Printf("Closing connection from %s: %s", conn.RemoteAddr(), err.Error())
 			break
 		}
 

@@ -147,7 +147,9 @@ func DecodeControl(packet *ber.Packet) (control Control, err error) {
 			value.Description += " (Paging)"
 			c := new(ControlPaging)
 			if value.Value != nil {
+				done := waitToDecode(value.Data.Len())
 				valueChildren := ber.DecodePacket(value.Data.Bytes())
+				done()
 				value.Data.Truncate(0)
 				value.Value = nil
 				value.AppendChild(valueChildren)
