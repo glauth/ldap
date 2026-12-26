@@ -147,6 +147,9 @@ func DecodeControl(packet *ber.Packet) (control Control, err error) {
 			value.Description += " (Paging)"
 			c := new(ControlPaging)
 			if value.Value != nil {
+				if err := checkNesting(value.Data.Bytes()); err != nil {
+					return nil, fmt.Errorf("ldap: failed to decode control: %w", err)
+				}
 				done := waitToDecode(value.Data.Len())
 				valueChildren := ber.DecodePacket(value.Data.Bytes())
 				done()

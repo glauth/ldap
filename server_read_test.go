@@ -125,3 +125,44 @@ func TestLargeDecodesWaitForASlot(t *testing.T) {
 		}
 	}
 }
+
+func nested(levels, size int) []byte {
+	p := octet(strings.Repeat("a", size))
+	for i := 0; i < levels; i++ {
+		outer := ber.Encode(ber.ClassContext, ber.TypeConstructed, FilterNot, nil, "")
+		outer.AppendChild(p)
+		p = outer
+	}
+	return p.Bytes()
+}
+
+func TestCheckNesting(t *testing.T) {
+	// A filter as naive tools build it: (|(uid=x)(|(uid=x)(|...
+	chain := octet("x")
+	for i := 0; i < 900; i++ {
+		or := ber.Encode(ber.ClassContext, ber.TypeConstructed, FilterOr, nil, "")
+		or.AppendChild(octet(strings.Repeat("x", 40)))
+		or.AppendChild(chain)
+		chain = or
+	}
+	for name, tc := range map[string]struct {
+		in []byte
+		ok bool
+	}{
+		"empty":                    {nil, true},
+		"large and flat":           {nested(4, 4<<20), true},
+		"deep and small":           {nested(900, 100), true},
+		"chain of 900 ORs":         {chain.Bytes(), true},
+		"deep and large":           {nested(900, 200000), false},
+		"long tag number":          {[]byte{0x1f, 0x81, 0x01, 1, 65}, true},
+		"truncated tag number":     {[]byte{0x1f, 0x81}, false},
+		"no length":                {[]byte{0x30}, false},
+		"indefinite length inside": {[]byte{0x30, 4, 0x30, 0x80, 0, 0}, false},
+		"longer than container":    {[]byte{0x30, 2, 4, 5}, false},
+		"huge length":              {[]byte{4, 0x88, 255, 255, 255, 255, 255, 255, 255, 255}, false},
+	} {
+		if err := checkNesting(tc.in); (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok = %v", name, err, tc.ok)
+		}
+	}
+}
